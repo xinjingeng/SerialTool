@@ -1,0 +1,12 @@
+*.exe
+*.ico
+*.zip
+*.log
+*.bak
+*.ini
+*.saved
+*.txt
+*.png
+.vs/
+bin/
+obj/
