@@ -17,15 +17,18 @@ namespace SerialToolWithBESLog
         public bool HexSend = false;
         public bool ShowTimestamp = false;
         public int AutoSendMs = 1000;
+        public bool? ShowKeyword;
     }
 
     public partial class SerialPortPane : UserControl
     {
         private readonly int _index;
         private readonly string _tag;
-        private readonly Func<List<string>> _getKeywords;
+        private readonly string _keywordFile;
+        private readonly string _legacyKeywordFile;
         private readonly Func<bool> _isSilentSave;
         private readonly Action<SerialPortPane> _onActivated;
+        private volatile string[] _paneKeywords = new string[0];
 
         private SerialPort _port;
         private bool _userWantsOpen;
@@ -49,9 +52,14 @@ namespace SerialToolWithBESLog
         private Button _btnPause;
         private Button _btnClear;
         private Button _btnOpenFile;
+        private Button _btnKeyword;
         private Label _lblSize;
 
         private SplitContainer _split;
+        private SplitContainer _keySplit;
+        private Label _lblKeyEdit;
+        private Button _btnUpdateKeywords;
+        private TextBox _tbKeywords;
         private RichTextBox _rtLog;
         private RichTextBox _rtKey;
 
@@ -69,6 +77,8 @@ namespace SerialToolWithBESLog
         public string CurrentLogFile { get; private set; }
         public string CurrentKeyLogFile { get; private set; }
         public bool IsOpen { get { return _port != null && _port.IsOpen; } }
+        public bool IsKeywordPanelVisible { get { return _split != null && !_split.Panel2Collapsed; } }
+        public event Action<SerialPortPane> KeywordPanelChanged;
         public string ChannelLabel { get { return "串口 " + (_index + 1) + " (" + _tag + ")"; } }
 
         private static readonly Color BgHeader = Color.FromArgb(245, 247, 250);
@@ -84,13 +94,14 @@ namespace SerialToolWithBESLog
 
         public SerialPortPane(
             int index,
-            Func<List<string>> getKeywords,
             Func<bool> isSilentSave,
             Action<SerialPortPane> onActivated)
         {
             _index = index;
             _tag = ((char)('A' + index)).ToString();
-            _getKeywords = getKeywords;
+            string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+            _keywordFile = Path.Combine(baseDir, "KeyWord_" + _tag + ".txt");
+            _legacyKeywordFile = Path.Combine(baseDir, "KeyWord.txt");
             _isSilentSave = isSilentSave;
             _onActivated = onActivated;
 
@@ -100,6 +111,7 @@ namespace SerialToolWithBESLog
             AutoScaleMode = AutoScaleMode.None;
 
             BuildUi();
+            LoadPaneKeywords();
             Enter += delegate { NotifyActivated(); };
             _cbPort.SelectedIndexChanged += delegate {
                 if (ContainsFocus) NotifyActivated();
@@ -211,11 +223,19 @@ namespace SerialToolWithBESLog
 
             var search = MakeButton("查找", Color.FromArgb(225,237,252), AccentBlue, 48);
             search.Click += delegate { ShowFind(); };
+            _btnKeyword = MakeButton("关键词", Color.FromArgb(219, 234, 254), AccentBlue, 58);
+            _btnKeyword.Click += delegate
+            {
+                NotifyActivated();
+                SetKeywordPanelVisible(!IsKeywordPanelVisible);
+                if (KeywordPanelChanged != null) KeywordPanelChanged(this);
+            };
             var logMenu=new ContextMenuStrip();
             logMenu.Items.Add("用 Notepad++ 打开日志",null,delegate {OpenLogFile();});
             logMenu.Items.Add("复制选中内容",null,delegate {_rtLog.Copy();});
             Disposed+=delegate {logMenu.Dispose();};
             header.Controls.Add(search);
+            header.Controls.Add(_btnKeyword);
             header.Controls.Add(_lblSize);
             // 2. Command Debug Bar (bottom)
             var sendContainer = new Panel
@@ -364,6 +384,72 @@ namespace SerialToolWithBESLog
             _rtLog.Enter += (s, e) => NotifyActivated();
             _split.Panel1.Controls.Add(_rtLog);
 
+            _keySplit = new SplitContainer
+            {
+                Dock = DockStyle.Fill,
+                Orientation = Orientation.Vertical,
+                SplitterWidth = 4,
+                BackColor = Color.FromArgb(52, 62, 74),
+                Size = new Size(400, 100),
+                Panel1MinSize = 120,
+                Panel2MinSize = 120
+            };
+
+            var keyEditHeader = new Panel
+            {
+                Dock = DockStyle.Top,
+                Height = 26,
+                BackColor = Color.FromArgb(38, 45, 55),
+                Padding = new Padding(6, 2, 4, 2)
+            };
+            _lblKeyEdit = new Label
+            {
+                Text = "关键词",
+                Dock = DockStyle.Left,
+                AutoSize = true,
+                Font = new Font("Microsoft YaHei UI", 8f),
+                ForeColor = Color.FromArgb(180, 198, 214),
+                TextAlign = ContentAlignment.MiddleLeft
+            };
+            _btnUpdateKeywords = new Button
+            {
+                Text = "更新关键词",
+                Dock = DockStyle.Right,
+                Width = 72,
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Microsoft YaHei UI", 7.5f),
+                BackColor = AccentBlue,
+                ForeColor = Color.White,
+                Cursor = Cursors.Hand
+            };
+            _btnUpdateKeywords.FlatAppearance.BorderSize = 0;
+            _btnUpdateKeywords.Click += (s, e) => UpdatePaneKeywords(true);
+            keyEditHeader.Controls.Add(_lblKeyEdit);
+            keyEditHeader.Controls.Add(_btnUpdateKeywords);
+
+            _tbKeywords = new TextBox
+            {
+                Dock = DockStyle.Fill,
+                Multiline = true,
+                ScrollBars = ScrollBars.None,
+                AcceptsReturn = true,
+                BorderStyle = BorderStyle.None,
+                BackColor = Color.FromArgb(24, 29, 36),
+                ForeColor = Color.FromArgb(226, 232, 240),
+                Font = new Font("Consolas", 9f)
+            };
+            _tbKeywords.Enter += (s, e) => NotifyActivated();
+            _tbKeywords.KeyDown += (s, e) =>
+            {
+                if (e.Control && e.KeyCode == Keys.S)
+                {
+                    e.SuppressKeyPress = true;
+                    UpdatePaneKeywords(true);
+                }
+            };
+            _keySplit.Panel1.Controls.Add(_tbKeywords);
+            _keySplit.Panel1.Controls.Add(keyEditHeader);
+
             var keyHeader = new Panel
             {
                 Dock = DockStyle.Top,
@@ -388,7 +474,8 @@ namespace SerialToolWithBESLog
                 FlatStyle = FlatStyle.Flat,
                 Font = new Font("Microsoft YaHei UI", 7.5f),
                 BackColor = Color.FromArgb(52, 62, 74),
-                ForeColor = Color.White
+                ForeColor = Color.White,
+                Cursor = Cursors.Hand
             };
             btnClearKey.FlatAppearance.BorderSize = 0;
             btnClearKey.Click += (s, e) => _rtKey.Clear();
@@ -409,8 +496,10 @@ namespace SerialToolWithBESLog
             };
             _rtKey.Enter += (s, e) => NotifyActivated();
 
-            _split.Panel2.Controls.Add(_rtKey);
-            _split.Panel2.Controls.Add(keyHeader);
+            _keySplit.Panel2.Controls.Add(_rtKey);
+            _keySplit.Panel2.Controls.Add(keyHeader);
+            _split.Panel2.Controls.Add(_keySplit);
+            _keySplit.SizeChanged += delegate { FitKeywordSplit(); };
 
             outer.Controls.Add(_split);
             BuildFind(outer);
@@ -454,9 +543,76 @@ namespace SerialToolWithBESLog
             if (_onActivated != null) _onActivated(this);
         }
 
+        private bool _keySplitInitialized;
+
+        private void FitKeywordSplit()
+        {
+            if (_keySplit == null || _keySplit.Width <= _keySplit.Panel1MinSize + _keySplit.Panel2MinSize + _keySplit.SplitterWidth)
+                return;
+            if (!_keySplitInitialized)
+            {
+                int target = Math.Max(_keySplit.Panel1MinSize, Math.Min(185, (int)(_keySplit.Width * 0.28)));
+                int max = _keySplit.Width - _keySplit.Panel2MinSize - _keySplit.SplitterWidth;
+                if (target <= max)
+                {
+                    try { _keySplit.SplitterDistance = target; _keySplitInitialized = true; } catch { }
+                }
+            }
+        }
+
+        private void LoadPaneKeywords()
+        {
+            string path = File.Exists(_keywordFile) ? _keywordFile
+                        : (File.Exists(_legacyKeywordFile) ? _legacyKeywordFile : null);
+            if (path != null)
+            {
+                try
+                {
+                    _tbKeywords.Text = File.ReadAllText(path, Encoding.UTF8);
+                    UpdatePaneKeywords(false);
+                    return;
+                }
+                catch { }
+            }
+            _paneKeywords = new string[0];
+            _lblKeyEdit.Text = "关键词";
+        }
+
+        public void UpdatePaneKeywords(bool saveToFile)
+        {
+            string text = _tbKeywords != null ? _tbKeywords.Text : "";
+            var list = text
+                .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+                .Select(s => s.Trim())
+                .Where(s => s.Length > 0)
+                .ToArray();
+            _paneKeywords = list;
+            if (_lblKeyEdit != null)
+                _lblKeyEdit.Text = list.Length > 0 ? "关键词 (" + list.Length + ")" : "关键词";
+            if (saveToFile)
+            {
+                try { File.WriteAllText(_keywordFile, text, Encoding.UTF8); }
+                catch (Exception ex) { AppendSystemMessage("保存关键词失败: " + ex.Message); return; }
+                AppendSystemMessage("已更新 " + list.Length + " 条关键词");
+            }
+        }
+
         public void SetKeywordPanelVisible(bool visible)
         {
             _split.Panel2Collapsed = !visible;
+            if (visible && _split.Height > 100)
+            {
+                int target = Math.Min((int)(_split.Height * 0.72), _split.Height - 60);
+                if (target > _split.Panel1MinSize && _split.Height - target > _split.Panel2MinSize)
+                {
+                    try { _split.SplitterDistance = target; } catch { }
+                }
+            }
+            if (_btnKeyword != null)
+            {
+                _btnKeyword.BackColor = visible ? Color.FromArgb(219, 234, 254) : Color.FromArgb(232, 238, 245);
+                _btnKeyword.ForeColor = visible ? AccentBlue : Color.FromArgb(100, 116, 139);
+            }
         }
 
         public void ApplyConfig(PortConfig cfg)
@@ -477,6 +633,8 @@ namespace SerialToolWithBESLog
             _chkTime.Checked = cfg.ShowTimestamp;
             if (cfg.AutoSendMs >= _numAutoMs.Minimum && cfg.AutoSendMs <= _numAutoMs.Maximum)
                 _numAutoMs.Value = cfg.AutoSendMs;
+            if (cfg.ShowKeyword.HasValue)
+                SetKeywordPanelVisible(cfg.ShowKeyword.Value);
         }
 
         public PortConfig ExportConfig()
@@ -488,7 +646,8 @@ namespace SerialToolWithBESLog
                 LineEndingIndex = _cbEnding.SelectedIndex,
                 HexSend = _chkHex.Checked,
                 ShowTimestamp = _chkTime.Checked,
-                AutoSendMs = (int)_numAutoMs.Value
+                AutoSendMs = (int)_numAutoMs.Value,
+                ShowKeyword = IsKeywordPanelVisible
             };
         }
 
@@ -697,7 +856,7 @@ namespace SerialToolWithBESLog
         {
             bool addTs = _stamp;
             string ts = addTs ? ("[" + DateTime.Now.ToString("HH:mm:ss.fff") + "] ") : "";
-            var keywords = _getKeywords != null ? _getKeywords() : null;
+            var keywords = _paneKeywords;
 
             var uiChunk = new StringBuilder(text.Length + 32);
             var keyChunk = new StringBuilder();
@@ -716,9 +875,9 @@ namespace SerialToolWithBESLog
                         string fullLine = (addTs ? ts : "") + line + "\r\n";
                         uiChunk.Append(fullLine);
 
-                        if (keywords != null && keywords.Count > 0 && line.Length > 0)
+                        if (keywords != null && keywords.Length > 0 && line.Length > 0)
                         {
-                            for (int k = 0; k < keywords.Count; k++)
+                            for (int k = 0; k < keywords.Length; k++)
                             {
                                 if (line.IndexOf(keywords[k], StringComparison.OrdinalIgnoreCase) >= 0)
                                 {

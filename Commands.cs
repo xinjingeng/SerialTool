@@ -89,12 +89,8 @@ namespace SerialToolWithBESLog
             _cbQuickTarget.Items.AddRange(new object[]{"当前通道","全部已开"});
             _cbQuickTarget.SelectedIndex = 0;
             filters.Controls.AddRange(new Control[]{ Caption("发送至"), _cbQuickTarget, Caption("分组"), _groups, Caption("搜索"), _filter });
-            var edit = MakeToolButton("侧边指令库", Color.FromArgb(225,239,255), Color.FromArgb(21,85,164));
-            edit.Dock = DockStyle.Right;
-            edit.Click += delegate { ToggleLibrary(); };
             top.Controls.Add(_preview);
             top.Controls.Add(filters);
-            top.Controls.Add(edit);
             _quickFlow = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoScroll = true, WrapContents = true, Padding = new Padding(0,1,0,0) };
             _quickBarContainer.Controls.Add(_quickFlow);
             _quickBarContainer.Controls.Add(top);
