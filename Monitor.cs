@@ -9,7 +9,7 @@ namespace SerialToolWithBESLog
     {
         private readonly object _readLock = new object();
         private readonly Decoder _decoder = Encoding.UTF8.GetDecoder();
-        private volatile bool _stamp;
+        private volatile bool _stamp = true;
         private long _received, _sent;
         private Panel _findBar;
         private TextBox _query;
@@ -45,10 +45,20 @@ namespace SerialToolWithBESLog
             if (n < 1048576) return (n/1024.0).ToString("0.0")+" K";
             return (n/1048576.0).ToString("0.00")+" M";
         }
+        private long _lastReportedFileBytes = -1;
+        public long LogFileBytes { get { return System.Threading.Interlocked.Read(ref _rawBytesWritten); } }
+        public string LogFileSizeText { get { return SizeOf(LogFileBytes); } }
+        public event Action<SerialPortPane> LogFileSizeChanged;
         private void UpdateStats()
         {
             string t = "RX "+SizeOf(System.Threading.Interlocked.Read(ref _received))+"   TX "+SizeOf(_sent);
             if (_lblSize.Text != t) _lblSize.Text = t;
+            long fb = LogFileBytes;
+            if (fb != _lastReportedFileBytes)
+            {
+                _lastReportedFileBytes = fb;
+                if (LogFileSizeChanged != null) LogFileSizeChanged(this);
+            }
         }
         private void BuildFind(Panel outer)
         {

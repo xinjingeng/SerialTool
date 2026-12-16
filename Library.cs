@@ -18,11 +18,13 @@ namespace SerialToolWithBESLog
         private readonly CheckBox _repeat = new CheckBox { Text="循环发送",AutoSize=true,Margin=new Padding(6,6,3,0) };
         private readonly Label _status = new Label { Dock=DockStyle.Bottom,Height=29,TextAlign=ContentAlignment.MiddleLeft,ForeColor=Color.FromArgb(37,86,143),AutoEllipsis=true };
         private readonly Timer _timer = new Timer();
-        private Button _start, _stop, _globalStop;
-        private bool _advanced;
+        private Button _start, _stop, _globalStop, _btnMultiSelect, _btnDeleteSelected;
+        private bool _advanced, _multiSelect;
         private Panel _side;
         private Splitter _divider;
         private TabPage _libTab;
+        private bool _allowLibTab;
+        private int _lastTabIndex;
         private bool _dirty, _loading;
         private List<Shortcut> _batch;
         private SerialPortPane _output;
@@ -53,7 +55,7 @@ namespace SerialToolWithBESLog
         }
         private TabPage BuildLibrary(TabPage monitor)
         {
-            _libTab=new TabPage("指令库"){BackColor=Color.White};
+            _libTab=new TabPage("指令库 ▸"){BackColor=Color.White};
             _libTab.Controls.Add(_library);
             Shown+=delegate {
                 if(!Environment.GetCommandLineArgs().Contains("--monitor")) MoveLibrary(true);
@@ -70,7 +72,18 @@ namespace SerialToolWithBESLog
                 if (monitor.ClientSize.Width > 0)
                     _libraryFraction = (double)_side.Width / monitor.ClientSize.Width;
             };
+            _tabs.Selecting += (s, e) => {
+                if (e.TabPage == _libTab && !_allowLibTab) {
+                    e.Cancel = true;
+                    if (_lastTabIndex == 0 && _side.Visible) MoveLibrary(false);
+                    else {
+                        if (_lastTabIndex != 0) BeginInvoke((Action)delegate { _tabs.SelectedIndex = 0; });
+                        MoveLibrary(true);
+                    }
+                }
+            };
             _tabs.SelectedIndexChanged += delegate {
+                _lastTabIndex = _tabs.SelectedIndex;
                 if (_tabs.SelectedTab==_libTab) MoveLibrary(false);
                 if (_tabs.SelectedTab==monitor && _batch!=null && !_side.Visible) MoveLibrary(true);
                 RefreshLibraryTargets();
@@ -88,7 +101,9 @@ namespace SerialToolWithBESLog
             add("显示 / 隐藏批量发送",delegate {
                 if(_batch!=null) return;
                 _advanced=!_advanced; tools.Visible=_advanced;
-                foreach(string col in new[]{"use","order","delay"}) _rows.Columns[col].Visible=_advanced;
+                _rows.Columns["use"].Visible=_multiSelect || _advanced;
+                foreach(string col in new[]{"order","delay"}) _rows.Columns[col].Visible=_advanced;
+                UpdateSummary();
             });
             add("切换整页 / 并排",ToggleLibrary);
             more.Click+=delegate { actions.Show(more,0,more.Height); };
@@ -127,20 +142,33 @@ namespace SerialToolWithBESLog
             var menu=new ContextMenuStrip();
             menu.Items.Add("修改按钮名称",null,delegate { RenameRow(); });
             menu.Items.Add("填入串口输入框",null,delegate { if(g.CurrentRow!=null) try { FillRow(ReadRow(g.CurrentRow)); } catch(Exception ex){ReportError(ex);} });
-            g.ContextMenuStrip=menu;
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("在上方新增指令",null,delegate { AddNewAt(false); });
+            menu.Items.Add("在下方新增指令",null,delegate { AddNewAt(true); });
             menu.Items.Add("复制行",null,delegate { try { Duplicate(); } catch(Exception ex){ReportError(ex);} });
             menu.Items.Add("删除行",null,delegate { DeleteRow(); });
+            g.ContextMenuStrip=menu;
             _category.SelectedIndexChanged+=delegate { FilterRows(); };
             _search.TextChanged+=delegate { FilterRows(); };
             _timer.Tick+=delegate { SendStep(); };
             FormClosed+=delegate { _timer.Dispose(); menu.Dispose(); };
-            _status.Dock=DockStyle.Top; _status.Padding=new Padding(6,0,0,0); _status.BackColor=Color.AliceBlue;
-            _library.Controls.AddRange(new Control[]{g,_status,tools,bar});
+            var statusBar=new Panel { Dock=DockStyle.Top,Height=31,BackColor=Color.AliceBlue,Padding=new Padding(6,3,4,3) };
+            _status.Dock=DockStyle.Fill; _status.Padding=Padding.Empty; _status.BackColor=Color.Transparent;
+            _btnMultiSelect=MakeToolButton("多选",Color.FromArgb(226,236,248),Color.FromArgb(35,65,101));
+            _btnMultiSelect.AutoSize=false; _btnMultiSelect.Size=new Size(52,25); _btnMultiSelect.Dock=DockStyle.Right;
+            _btnMultiSelect.Click+=delegate { ToggleMultiSelect(); };
+            var btnGap=new Panel { Dock=DockStyle.Right,Width=5,BackColor=Color.Transparent };
+            _btnDeleteSelected=MakeToolButton("删除",Color.FromArgb(220,226,234),Color.FromArgb(148,163,184));
+            _btnDeleteSelected.AutoSize=false; _btnDeleteSelected.Size=new Size(52,25); _btnDeleteSelected.Dock=DockStyle.Right;
+            _btnDeleteSelected.Enabled=false;
+            _btnDeleteSelected.Click+=delegate { DeleteSelectedRows(); };
+            statusBar.Controls.AddRange(new Control[]{_status,_btnMultiSelect,btnGap,_btnDeleteSelected});
+            _library.Controls.AddRange(new Control[]{g,statusBar,tools,bar});
             return _libTab;
         }
         private void ToggleLibrary()
         {
-            if(_side.Visible) { _tabs.SelectedTab=_libTab; MoveLibrary(false); }
+            if(_side.Visible) { _allowLibTab=true; try { _tabs.SelectedTab=_libTab; } finally { _allowLibTab=false; } MoveLibrary(false); }
             else { _tabs.SelectedIndex=0; MoveLibrary(true); }
         }
         private double _libraryFraction = 0.46;
@@ -155,7 +183,15 @@ namespace SerialToolWithBESLog
         {
             if(side) FitLibraryWidth(_side.Parent.ClientSize.Width);
             _side.Visible=_divider.Visible=side;
-            if(_panes.Count==2 && _grid.ColumnCount!=(side?1:2)) ArrangePanes();
+            if(_libTab!=null) _libTab.Text=side ? "指令库 ◂" : "指令库 ▸";
+            if(_btnSideLibrary!=null)
+            {
+                _btnSideLibrary.Text=side ? "扩展指令集 ◂" : "扩展指令集 ▸";
+                _btnSideLibrary.BackColor=side ? Color.FromArgb(13,148,136) : Color.FromArgb(204,251,241);
+                _btnSideLibrary.ForeColor=side ? Color.White : Color.FromArgb(15,118,110);
+                _btnSideLibrary.FlatAppearance.BorderColor=side ? Color.FromArgb(15,118,110) : Color.FromArgb(94,234,212);
+            }
+            if(_panes.Count==2 && EffectiveLayoutMode(2)==PaneLayoutMode.Auto && _grid.ColumnCount!=(side?1:2)) ArrangePanes();
             _library.Parent=side ? (Control)_side : _libTab;
             _rows.Columns["group"].Visible=!side;
             _rows.Columns["send"].Width=side?128:150;
@@ -183,13 +219,19 @@ namespace SerialToolWithBESLog
                 RebuildQuickButtons(content);
                 foreach(var c in _commands) InsertRow(c);
                 RefreshGroups(); _dirty=false; UpdateSummary();
-            } catch(Exception ex) { _tabs.SelectedTab=_libTab; ReportError(ex); }
+            } catch(Exception ex) { _allowLibTab=true; try { _tabs.SelectedTab=_libTab; } finally { _allowLibTab=false; } ReportError(ex); }
         }
-        private DataGridViewRow InsertRow(Shortcut c)
+        private DataGridViewRow InsertRow(Shortcut c, int index=-1)
         {
             _loading=true;
             try {
-                int i=_rows.Rows.Add(c.Selected,c.Hex.HasValue ? (object)(c.Hex.Value ? CheckState.Checked : CheckState.Unchecked) : CheckState.Indeterminate,c.Body,c.Label,c.Order.ToString(),c.Delay.ToString(),c.Group);
+                object hex=c.Hex.HasValue ? (object)(c.Hex.Value ? CheckState.Checked : CheckState.Unchecked) : CheckState.Indeterminate;
+                if(index>=0 && index<_rows.Rows.Count)
+                {
+                    _rows.Rows.Insert(index,c.Selected,hex,c.Body,c.Label,c.Order.ToString(),c.Delay.ToString(),c.Group);
+                    return _rows.Rows[index];
+                }
+                int i=_rows.Rows.Add(c.Selected,hex,c.Body,c.Label,c.Order.ToString(),c.Delay.ToString(),c.Group);
                 return _rows.Rows[i];
             } finally { _loading=false; }
         }
@@ -213,8 +255,47 @@ namespace SerialToolWithBESLog
         private void UpdateSummary()
         {
             if(_batch!=null) return;
+            bool showSelect=_multiSelect || _advanced;
+            int selected=showSelect ? Rows.Count(r=>r.Visible && Equals(r.Cells[0].Value,true)) : 0;
             _status.ForeColor=Color.SteelBlue;
-            _status.Text=(_dirty ? "● 未保存   " : "")+Rows.Count(r=>r.Visible)+" 条   ·   点击名称发送，右键编辑"+(_advanced ? "   已选 "+Rows.Count(r=>r.Visible && Equals(r.Cells[0].Value,true))+" 条" : "");
+            _status.Text=(_dirty ? "● 未保存   " : "")+Rows.Count(r=>r.Visible)+" 条   ·   点击名称发送，右键编辑"+(showSelect ? "   已选 "+selected+" 条" : "");
+            UpdateSelectionButtons(selected);
+        }
+        private void UpdateSelectionButtons(int selected)
+        {
+            if(_btnMultiSelect!=null)
+            {
+                _btnMultiSelect.Enabled=_batch==null;
+                _btnMultiSelect.BackColor=_multiSelect ? Color.FromArgb(202,227,255) : Color.FromArgb(226,236,248);
+                _btnMultiSelect.ForeColor=_multiSelect ? Color.FromArgb(21,85,164) : Color.FromArgb(35,65,101);
+            }
+            if(_btnDeleteSelected!=null)
+            {
+                bool canDelete=_batch==null && (_multiSelect || _advanced) && selected>0;
+                _btnDeleteSelected.Enabled=canDelete;
+                _btnDeleteSelected.BackColor=canDelete ? Color.FromArgb(214,54,56) : Color.FromArgb(220,226,234);
+                _btnDeleteSelected.ForeColor=canDelete ? Color.White : Color.FromArgb(148,163,184);
+            }
+        }
+        private void ToggleMultiSelect()
+        {
+            if(_batch!=null) return;
+            _multiSelect=!_multiSelect;
+            _rows.Columns["use"].Visible=_multiSelect || _advanced;
+            UpdateSummary();
+        }
+        private void DeleteSelectedRows(bool confirm=true)
+        {
+            if(_batch!=null) return;
+            _rows.EndEdit();
+            var targets=Rows.Where(r=>r.Visible && Equals(r.Cells[0].Value,true)).ToList();
+            if(targets.Count==0) return;
+            if(confirm && MessageBox.Show(this,"确定删除选中的 "+targets.Count+" 条指令？","批量删除",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)
+                return;
+            _loading=true;
+            try { foreach(var r in targets) _rows.Rows.Remove(r); }
+            finally { _loading=false; }
+            _dirty=true; RefreshGroups(); UpdateSummary();
         }
         private void SelectVisible(bool value)
         {
@@ -232,6 +313,21 @@ namespace SerialToolWithBESLog
         {
             if(_batch!=null) return;
             Reveal(InsertRow(new Shortcut{ Group=_category.SelectedIndex>0?_category.Text:"我的指令",Label="新指令",Body="",Hex=true }));
+        }
+        private void AddNewAt(bool below)
+        {
+            if(_batch!=null) return;
+            if(_rows.CurrentRow==null) { AddNew(); return; }
+            int targetIndex=_rows.CurrentRow.Index+(below ? 1 : 0);
+            string group=Convert.ToString(_rows.CurrentRow.Cells[6].Value);
+            if(string.IsNullOrWhiteSpace(group)) group=_category.SelectedIndex>0?_category.Text:"我的指令";
+            var row=InsertRow(new Shortcut{ Group=group,Label="新指令",Body="",Hex=true },targetIndex);
+            _dirty=true;
+            if(_search.Text.Length>0) _search.Clear();
+            RefreshGroups();
+            _rows.CurrentCell=row.Cells[2];
+            _rows.BeginEdit(true);
+            UpdateSummary();
         }
         private void Duplicate()
         {
@@ -300,19 +396,69 @@ namespace SerialToolWithBESLog
             var result=MessageBox.Show(this,"保存指令库的更改吗？","退出",MessageBoxButtons.YesNoCancel);
             return result==DialogResult.No || (result==DialogResult.Yes && SaveLibrary());
         }
+        private DialogResult PromptImportMode(int importCount, int existingCount)
+        {
+            using(var dlg=new Form {
+                Text="导入指令库",
+                StartPosition=FormStartPosition.CenterParent,
+                ClientSize=new Size(420,148),
+                Font=Font,
+                FormBorderStyle=FormBorderStyle.FixedDialog,
+                MaximizeBox=false,
+                MinimizeBox=false,
+                BackColor=Color.White
+            })
+            {
+                var msg=new Label {
+                    Text="识别到 "+importCount+" 条可导入指令，当前指令库已有 "+existingCount+" 条指令。\r\n\r\n请选择导入方式：\r\n• 尾部追加：保留现有指令，新指令添加到末尾\r\n• 全部覆盖：清空当前指令列表，仅保留本次导入的指令",
+                    Left=16, Top=14, Width=388, Height=86,
+                    ForeColor=Color.FromArgb(30,41,59)
+                };
+                var btnAppend=new Button {
+                    Text="尾部追加", Left=114, Top=108, Width=92, Height=28,
+                    FlatStyle=FlatStyle.Flat, BackColor=Color.FromArgb(23,103,194), ForeColor=Color.White,
+                    DialogResult=DialogResult.No, Cursor=Cursors.Hand
+                };
+                btnAppend.FlatAppearance.BorderSize=0;
+                var btnReplace=new Button {
+                    Text="全部覆盖", Left=214, Top=108, Width=92, Height=28,
+                    FlatStyle=FlatStyle.Flat, BackColor=Color.FromArgb(214,54,56), ForeColor=Color.White,
+                    DialogResult=DialogResult.Yes, Cursor=Cursors.Hand
+                };
+                btnReplace.FlatAppearance.BorderSize=0;
+                var btnCancel=new Button {
+                    Text="取消", Left=314, Top=108, Width=90, Height=28,
+                    FlatStyle=FlatStyle.Flat, BackColor=Color.FromArgb(232,238,245), ForeColor=Color.FromArgb(30,41,59),
+                    DialogResult=DialogResult.Cancel, Cursor=Cursors.Hand
+                };
+                btnCancel.FlatAppearance.BorderSize=0;
+                dlg.Controls.AddRange(new Control[]{msg,btnAppend,btnReplace,btnCancel});
+                dlg.AcceptButton=btnAppend;
+                dlg.CancelButton=btnCancel;
+                return dlg.ShowDialog(this);
+            }
+        }
         private void ImportRows()
         {
             if(_batch!=null) return;
-            using(var d=new OpenFileDialog{Filter="SerialTool 指令库|*.txt;*.ini|所有文件|*.*"})
+            using(var d=new OpenFileDialog{Filter="所有文件 (*.*)|*.*|常见指令文件|*.txt;*.ini;*.csv;*.tsv;*.json;*.cfg;*.conf;*.cmd;*.dat|文本与指令 (*.txt;*.cmd)|*.txt;*.cmd|INI / SSCOM 配置 (*.ini;*.cfg)|*.ini;*.cfg|CSV / TSV 表格 (*.csv;*.tsv)|*.csv;*.tsv|JSON 文件 (*.json)|*.json"})
             {
                 if(d.ShowDialog(this)!=DialogResult.OK) return;
-                string text=File.ReadAllText(d.FileName,Encoding.UTF8);
-                if(text.StartsWith("[SerialTool]")) text=Encoding.UTF8.GetString(Convert.FromBase64String(text.Substring(text.IndexOf("Data=")+5).Trim()));
-                else if(Path.GetExtension(d.FileName).Equals(".ini",StringComparison.OrdinalIgnoreCase)) throw new FormatException("仅支持 SerialTool 导出的 INI 或 QuickCmd 文本。");
-                var items=Shortcut.Parse(text);
-                if(items.Count==0) throw new FormatException("没有可导入的指令");
+                int skipped;
+                var items=CommandImporter.ImportFile(d.FileName,out skipped);
+                if(items.Count==0) throw new FormatException("未在文件中识别到可导入的指令");
+                bool replace=false;
+                if(_rows.Rows.Count>0)
+                {
+                    var mode=PromptImportMode(items.Count,_rows.Rows.Count);
+                    if(mode==DialogResult.Cancel) return;
+                    replace=(mode==DialogResult.Yes);
+                }
+                if(replace) _rows.Rows.Clear();
                 foreach(var c in items) InsertRow(c);
                 _dirty=true; _search.Clear(); RefreshGroups(); _category.SelectedIndex=0; UpdateSummary();
+                _status.ForeColor=Color.FromArgb(9,102,85);
+                _status.Text=(replace ? "已覆盖导入 " : "已追加导入 ")+items.Count+" 条指令"+(skipped>0 ? "（跳过 "+skipped+" 行无效内容）" : "")+"   ·   请点击「保存指令库」生效";
             }
         }
         private void ExportRows()
@@ -366,6 +512,7 @@ namespace SerialToolWithBESLog
             _output=p; _connection=p.Connection; _batch=items; _cursor=0; _round=1;
             _dest.Enabled=_start.Enabled=_repeat.Enabled=_category.Enabled=_search.Enabled=false;
             _rows.ReadOnly=true; _stop.Enabled=_globalStop.Visible=true;
+            UpdateSelectionButtons(0);
             SendStep();
         }
         private void SendStep()
@@ -388,7 +535,7 @@ namespace SerialToolWithBESLog
             _timer.Stop(); _output.CancelWake(); _batch=null; _connection=null; _output=null;
             _dest.Enabled=_start.Enabled=_repeat.Enabled=_category.Enabled=_search.Enabled=true;
             _rows.ReadOnly=false; _rows.Columns[3].ReadOnly=true; _stop.Enabled=_globalStop.Visible=false;
-            _status.Text=message; RefreshLibraryTargets();
+            _status.Text=message; RefreshLibraryTargets(); UpdateSelectionButtons((_multiSelect || _advanced) ? Rows.Count(r=>r.Visible && Equals(r.Cells[0].Value,true)) : 0);
         }
     }
 }
