@@ -74,6 +74,10 @@ if($panes[0].IsKeywordPanelVisible -or !$panes[1].IsKeywordPanelVisible -or $chk
 $btnKey0.PerformClick()
 [Windows.Forms.Application]::DoEvents()
 if(!$panes[0].IsKeywordPanelVisible -or $chkKey.CheckState -ne [Windows.Forms.CheckState]::Checked){throw 'per-pane keyword restore failed'}
+$quickBar=Read-Field $form '_quickBarContainer'
+if($quickBar.Visible){throw 'quick bar should be hidden by default'}
+(Read-Field $form '_chkShowQuick').Checked=$true
+[Windows.Forms.Application]::DoEvents()
 $groups=Read-Field $form '_groups'
 Write-Output $groups.Items
 $groups.SelectedItem='BES 调试'
@@ -81,11 +85,27 @@ $flow=Read-Field $form '_quickFlow'
 $flow.Controls[1].PerformClick()
 $cmd=Read-Field $p '_tbCmd'
 if($cmd.SelectedText -ne '{参数}'){throw "parameter selection $($cmd.Text)"}
+(Read-Field $form '_chkShowQuick').Checked=$false
+$logFileName=$p.GetType().GetMethod('LogPath',$flags).Invoke($p,@('COM7',$false))
+$keyLogFileName=$p.GetType().GetMethod('LogPath',$flags).Invoke($p,@('COM7',$true))
+if(!$logFileName.EndsWith('serialLogA_Left_COM7.txt') -or !$keyLogFileName.EndsWith('serialLogA_Left_KeyWordLog_COM7.txt')){throw "log filename failed: $logFileName / $keyLogFileName"}
+$activeHint=Read-Field $form '_lblActiveHint'
+if(!$activeHint.Text.Contains('日志大小')){throw "active hint missing log size: $($activeHint.Text)"}
+$tmpRaw=Join-Path $env:TEMP 'serialtool_check_raw.txt'
+$tmpKey=Join-Path $env:TEMP 'serialtool_check_key.txt'
+[IO.File]::WriteAllText($tmpRaw,'test raw log')
+[IO.File]::WriteAllText($tmpKey,'test key log')
+$p.GetType().GetProperty('CurrentLogFile').SetValue($p,$tmpRaw,$null)
+$p.GetType().GetProperty('CurrentKeyLogFile').SetValue($p,$tmpKey,$null)
+(Read-Field $p '_btnDeleteLog').PerformClick()
+[Windows.Forms.Application]::DoEvents()
+if(([IO.File]::Exists($tmpRaw) -and (Get-Item $tmpRaw).Length -gt 0) -or ([IO.File]::Exists($tmpKey) -and (Get-Item $tmpKey).Length -gt 0) -or $p.LogFileBytes -ne 0){throw 'delete log files failed'}
 (Read-Field $p '_tbKeywords').Text="TRP_FIND"
 $p.UpdatePaneKeywords($false)
 $p.GetType().GetMethod('ProcessIncomingText',[Reflection.BindingFlags]'Instance,NonPublic').Invoke($p,@("hello`nTRP_FIND`nhello`n"))
 $p.GetType().GetMethod('FlushPendingLogs',[Reflection.BindingFlags]'Instance,NonPublic').Invoke($p,@())
 if(!(Read-Field $p '_rtKey').Text.Contains('TRP_FIND')){throw 'pane keyword match failed'}
+if((Read-Field $p '_rtLog').Text -notmatch '\[\d{2}:\d{2}:\d{2}:\d{3}\]hello'){throw 'timestamp prefix format failed'}
 $panes[1].GetType().GetMethod('ProcessIncomingText',[Reflection.BindingFlags]'Instance,NonPublic').Invoke($panes[1],@("hello`nTRP_FIND`n"))
 $panes[1].GetType().GetMethod('FlushPendingLogs',[Reflection.BindingFlags]'Instance,NonPublic').Invoke($panes[1],@())
 if((Read-Field $panes[1] '_rtKey').Text.Contains('TRP_FIND')){throw 'pane keywords leaked across panes'}
@@ -211,7 +231,7 @@ foreach($width in 1440,1024,860,1250) {
  [Windows.Forms.Application]::DoEvents()
  Write-Output "width=$width actual=$($form.ClientSize) table=$($rows.Size) monitor=$($grid.Parent.Size)"
  if($grid.Parent.Width -lt 395 -or $rows.Width -lt 380){throw 'side width'}
- foreach($field in '_btnOpen','_btnPause','_btnClear','_btnOpenFile','_btnKeyword','_btnSend'){
+ foreach($field in '_btnOpen','_btnPause','_btnClear','_btnOpenFile','_btnKeyword','_btnDeleteLog','_btnSend'){
   $button=Read-Field $p $field
   $size=[Windows.Forms.TextRenderer]::MeasureText($button.Text,$button.Font)
   if($size.Width -gt $button.Width -or $size.Height -gt $button.Height -or $button.Bottom -gt $button.Parent.Height){throw "clipped $field $size"}

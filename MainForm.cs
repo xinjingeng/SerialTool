@@ -149,7 +149,7 @@ namespace SerialToolWithBESLog
             _chkShowQuick = new CheckBox
             {
                 Text = "指令栏",
-                Checked = true,
+                Checked = false,
                 AutoSize = true,
                 Margin = new Padding(4, 5, 6, 2)
             };
@@ -278,8 +278,10 @@ namespace SerialToolWithBESLog
                 pane.SetKeywordPanelVisible(_chkShowKey.CheckState != CheckState.Unchecked);
                 pane.ApplyConfig(_savedPortConfigs[idx]);
                 pane.KeywordPanelChanged += delegate { SyncGlobalKeywordCheck(); };
+                pane.LogFileSizeChanged += p => { if (p == _activePane) UpdateActiveHint(); };
                 pane.ConnectionChanged += delegate {
                     if (_batch!=null && _output==pane && pane.Connection!=_connection) StopBatch("通道已断开，已停止");
+                    if (pane == _activePane) UpdateActiveHint();
                     RefreshLibraryTargets();
                 };
                 _panes.Add(pane);
@@ -551,10 +553,22 @@ namespace SerialToolWithBESLog
         private void SetActivePane(SerialPortPane pane)
         {
             _activePane = pane;
-            if (pane != null)
-                _lblActiveHint.Text = "当前  " + pane.Description;
+            UpdateActiveHint();
             foreach (var p in _panes) p.Highlight(p == pane);
             ShowTarget();
+        }
+
+        private void UpdateActiveHint()
+        {
+            if (_activePane == null || _lblActiveHint == null) return;
+            _lblActiveHint.Text = "当前  " + _activePane.Description + "   ·   日志大小 " + _activePane.LogFileSizeText;
+            if (_tips != null)
+            {
+                string tip = string.IsNullOrEmpty(_activePane.CurrentLogFile)
+                    ? "当前通道尚未生成日志文件"
+                    : ("当前日志文件: " + _activePane.CurrentLogFile);
+                _tips.SetToolTip(_lblActiveHint, tip);
+            }
         }
 
         private void LoadQuickCommands()
@@ -643,8 +657,6 @@ namespace SerialToolWithBESLog
                     bool b;
                     if (map.ContainsKey("ShowKeyword") && bool.TryParse(map["ShowKeyword"], out b))
                         _chkShowKey.Checked = b;
-                    if (map.ContainsKey("ShowQuick") && bool.TryParse(map["ShowQuick"], out b))
-                        _chkShowQuick.Checked = b;
                     if (map.ContainsKey("SilentSave") && bool.TryParse(map["SilentSave"], out b))
                         _chkSilentSave.Checked = b;
 

@@ -15,7 +15,7 @@ namespace SerialToolWithBESLog
         public string BaudRate = "1152000";
         public int LineEndingIndex = 0; // 0=\r\n, 1=\n, 2=\r, 3=None
         public bool HexSend = false;
-        public bool ShowTimestamp = false;
+        public bool ShowTimestamp = true;
         public int AutoSendMs = 1000;
         public bool? ShowKeyword;
     }
@@ -53,6 +53,7 @@ namespace SerialToolWithBESLog
         private Button _btnClear;
         private Button _btnOpenFile;
         private Button _btnKeyword;
+        private Button _btnDeleteLog;
         private Label _lblSize;
 
         private SplitContainer _split;
@@ -114,11 +115,13 @@ namespace SerialToolWithBESLog
             LoadPaneKeywords();
             Enter += delegate { NotifyActivated(); };
             _cbPort.SelectedIndexChanged += delegate {
+                RefreshCurrentLogMetadata();
                 if (ContainsFocus) NotifyActivated();
                 if (ConnectionChanged!=null) ConnectionChanged();
             };
             _chkTime.CheckedChanged += delegate { _stamp = _chkTime.Checked; };
             RefreshPortList();
+            RefreshCurrentLogMetadata();
 
             _flushTimer = new Timer { Interval = 60 };
             _flushTimer.Tick += (s, e) => FlushPendingLogs();
@@ -169,7 +172,7 @@ namespace SerialToolWithBESLog
             };
             _cbPort = new ComboBox
             {
-                Width = 88,
+                Width = 78,
                 DropDownStyle = ComboBoxStyle.DropDownList,
                 Font = new Font("Consolas", 9f),
                 Margin = new Padding(2, 2, 4, 2)
@@ -178,7 +181,7 @@ namespace SerialToolWithBESLog
 
             _cbBaud = new ComboBox
             {
-                Width = 96,
+                Width = 86,
                 DropDownStyle = ComboBoxStyle.DropDown,
                 Font = new Font("Consolas", 9f),
                 Margin = new Padding(0, 2, 4, 2)
@@ -189,10 +192,10 @@ namespace SerialToolWithBESLog
             });
             _cbBaud.Text = "1152000";
 
-            _btnOpen = MakeButton("打开", AccentBlue, Color.White, 56);
+            _btnOpen = MakeButton("打开", AccentBlue, Color.White, 50);
             _btnOpen.Click += (s, e) => TogglePort();
 
-            _btnPause = MakeButton("暂停", Color.FromArgb(232, 238, 245), Color.FromArgb(30, 41, 59), 48);
+            _btnPause = MakeButton("暂停", Color.FromArgb(232, 238, 245), Color.FromArgb(30, 41, 59), 44);
             _btnPause.Click += (s, e) =>
             {
                 _pauseScroll = !_pauseScroll;
@@ -201,10 +204,10 @@ namespace SerialToolWithBESLog
                 _btnPause.BackColor = _pauseScroll ? Color.FromArgb(254, 243, 199) : Color.FromArgb(232, 238, 245);
             };
 
-            _btnClear = MakeButton("清屏", Color.FromArgb(232, 238, 245), Color.FromArgb(30, 41, 59), 48);
+            _btnClear = MakeButton("清屏", Color.FromArgb(232, 238, 245), Color.FromArgb(30, 41, 59), 44);
             _btnClear.Click += (s, e) => ClearAllLogs();
 
-            _btnOpenFile = MakeButton("Notepad++", Color.FromArgb(232, 238, 245), Color.FromArgb(30, 41, 59), 90);
+            _btnOpenFile = MakeButton("Notepad++", Color.FromArgb(232, 238, 245), Color.FromArgb(30, 41, 59), 88);
             _btnOpenFile.Click += (s, e) => OpenLogFile();
 
             _lblSize = new Label
@@ -221,14 +224,20 @@ namespace SerialToolWithBESLog
                 _statusDot, _lblTitle, _cbPort, _cbBaud, _btnOpen, _btnPause, _btnClear, _btnOpenFile
             });
 
-            var search = MakeButton("查找", Color.FromArgb(225,237,252), AccentBlue, 48);
+            var search = MakeButton("查找", Color.FromArgb(225,237,252), AccentBlue, 44);
             search.Click += delegate { ShowFind(); };
-            _btnKeyword = MakeButton("关键词", Color.FromArgb(219, 234, 254), AccentBlue, 58);
+            _btnKeyword = MakeButton("关键词", Color.FromArgb(219, 234, 254), AccentBlue, 54);
             _btnKeyword.Click += delegate
             {
                 NotifyActivated();
                 SetKeywordPanelVisible(!IsKeywordPanelVisible);
                 if (KeywordPanelChanged != null) KeywordPanelChanged(this);
+            };
+            _btnDeleteLog = MakeButton("删除日志", Color.FromArgb(254, 226, 226), Color.FromArgb(185, 28, 28), 66);
+            _btnDeleteLog.Click += delegate
+            {
+                NotifyActivated();
+                DeleteLogFiles();
             };
             var logMenu=new ContextMenuStrip();
             logMenu.Items.Add("用 Notepad++ 打开日志",null,delegate {OpenLogFile();});
@@ -236,6 +245,7 @@ namespace SerialToolWithBESLog
             Disposed+=delegate {logMenu.Dispose();};
             header.Controls.Add(search);
             header.Controls.Add(_btnKeyword);
+            header.Controls.Add(_btnDeleteLog);
             header.Controls.Add(_lblSize);
             // 2. Command Debug Bar (bottom)
             var sendContainer = new Panel
@@ -307,6 +317,7 @@ namespace SerialToolWithBESLog
             _chkTime = new CheckBox
             {
                 Text = "时间戳",
+                Checked = true,
                 AutoSize = true,
                 Font = new Font("Microsoft YaHei UI", 9f),
                 Margin = new Padding(0, 2, 4, 0)
@@ -531,7 +542,7 @@ namespace SerialToolWithBESLog
                 BackColor = bg,
                 ForeColor = fg,
                 Font = new Font("Microsoft YaHei UI", 9f),
-                Margin = new Padding(2, 2, 2, 2),
+                Margin = new Padding(1, 2, 2, 2),
                 Cursor = Cursors.Hand
             };
             b.FlatAppearance.BorderSize = 0;
@@ -796,24 +807,56 @@ namespace SerialToolWithBESLog
         private string LogPath(string portName, bool keywords)
         {
             string baseDir = AppDomain.CurrentDomain.BaseDirectory;
-            string safePort = portName.Replace(":", "");
+            string safePort = (portName ?? "").Replace(":", "");
             string prefix = _index == 0 ? "serialLogA_Left_" : (_index == 1 ? "serialLogB_Right_" : "serialLog" + _tag + "_");
-            return Path.Combine(baseDir,prefix+(keywords?"KeyWordLog_":"")+safePort+".txt");
+            return Path.Combine(baseDir, prefix + (keywords ? "KeyWordLog_" : "") + safePort + ".txt");
+        }
+        private void RefreshCurrentLogMetadata()
+        {
+            if (IsOpen || string.IsNullOrEmpty(_cbPort.Text)) return;
+            CurrentLogFile = LogPath(_cbPort.Text, false);
+            CurrentKeyLogFile = LogPath(_cbPort.Text, true);
+            long len = 0;
+            try { if (File.Exists(CurrentLogFile)) len = new FileInfo(CurrentLogFile).Length; } catch { }
+            System.Threading.Interlocked.Exchange(ref _rawBytesWritten, len);
         }
         private void OpenLogWriters(string portName)
         {
             CloseLogWriters();
-            CurrentLogFile = LogPath(portName,false);
-            CurrentKeyLogFile = LogPath(portName,true);
+            CurrentLogFile = LogPath(portName, false);
+            CurrentKeyLogFile = LogPath(portName, true);
             lock (_fileLock)
             {
                 try
                 {
-                    _rawWriter = new StreamWriter(CurrentLogFile, true, Encoding.UTF8) { AutoFlush = true };
-                    _keyWriter = new StreamWriter(CurrentKeyLogFile, true, Encoding.UTF8) { AutoFlush = true };
-                    _rawBytesWritten = new FileInfo(CurrentLogFile).Length;
+                    _rawWriter = OpenSharedWriter(CurrentLogFile, true);
+                    _keyWriter = OpenSharedWriter(CurrentKeyLogFile, true);
+                    System.Threading.Interlocked.Exchange(ref _rawBytesWritten, new FileInfo(CurrentLogFile).Length);
                 }
                 catch (Exception ex) { AppendSystemMessage("日志文件打开失败  " + ex.Message); }
+            }
+        }
+
+        private static StreamWriter OpenSharedWriter(string path, bool append)
+        {
+            var fs = new FileStream(path, append ? FileMode.Append : FileMode.Create, FileAccess.Write, FileShare.ReadWrite);
+            return new StreamWriter(fs, Encoding.UTF8) { AutoFlush = true };
+        }
+
+        private static void TruncateOrDeleteFile(string path)
+        {
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return;
+            try
+            {
+                File.Delete(path);
+            }
+            catch
+            {
+                try
+                {
+                    using (var fs = new FileStream(path, FileMode.Truncate, FileAccess.Write, FileShare.ReadWrite)) { }
+                }
+                catch { }
             }
         }
 
@@ -855,7 +898,7 @@ namespace SerialToolWithBESLog
         private void ProcessIncomingText(string text)
         {
             bool addTs = _stamp;
-            string ts = addTs ? ("[" + DateTime.Now.ToString("HH:mm:ss.fff") + "] ") : "";
+            string ts = addTs ? ("[" + DateTime.Now.ToString("HH:mm:ss:fff") + "]") : "";
             var keywords = _paneKeywords;
 
             var uiChunk = new StringBuilder(text.Length + 32);
@@ -914,7 +957,7 @@ namespace SerialToolWithBESLog
                             try
                             {
                                 _rawWriter.Write(outStr);
-                                _rawBytesWritten += Encoding.UTF8.GetByteCount(outStr);
+                                System.Threading.Interlocked.Add(ref _rawBytesWritten, Encoding.UTF8.GetByteCount(outStr));
                             }
                             catch { }
                         }
@@ -1097,7 +1140,7 @@ namespace SerialToolWithBESLog
 
         private void WriteTxLog(string display)
         {
-            string line = "[" + DateTime.Now.ToString("HH:mm:ss.fff") + " TX] " + display + "\r\n";
+            string line = "[" + DateTime.Now.ToString("HH:mm:ss:fff") + " TX] " + display + "\r\n";
             AppendColoredLine(line, Color.FromArgb(96, 189, 255));
             lock (_fileLock) {
                 if (_rawWriter != null) try { _rawWriter.Write(line); }
@@ -1140,7 +1183,7 @@ namespace SerialToolWithBESLog
 
         public void AppendSystemMessage(string msg)
         {
-            string line = "[" + DateTime.Now.ToString("HH:mm:ss.fff") + " SYS] " + msg + "\r\n";
+            string line = "[" + DateTime.Now.ToString("HH:mm:ss:fff") + " SYS] " + msg + "\r\n";
             if (InvokeRequired) BeginInvoke(new Action(() => AppendColoredLine(line, Color.FromArgb(251, 191, 36))));
             else AppendColoredLine(line, Color.FromArgb(251, 191, 36));
         }
@@ -1169,9 +1212,42 @@ namespace SerialToolWithBESLog
             _rtKey.Clear();
         }
 
+        public void DeleteLogFiles()
+        {
+            ClearAllLogs();
+            string rawPath = !string.IsNullOrEmpty(CurrentLogFile) ? CurrentLogFile : LogPath(_cbPort.Text, false);
+            string keyPath = !string.IsNullOrEmpty(CurrentKeyLogFile) ? CurrentKeyLogFile : LogPath(_cbPort.Text, true);
+            lock (_fileLock)
+            {
+                try { if (_rawWriter != null) _rawWriter.Dispose(); } catch { }
+                try { if (_keyWriter != null) _keyWriter.Dispose(); } catch { }
+                _rawWriter = null;
+                _keyWriter = null;
+
+                if (IsOpen)
+                {
+                    try
+                    {
+                        CurrentLogFile = rawPath;
+                        CurrentKeyLogFile = keyPath;
+                        _rawWriter = OpenSharedWriter(rawPath, false);
+                        _keyWriter = OpenSharedWriter(keyPath, false);
+                    }
+                    catch (Exception ex) { AppendSystemMessage("清空日志文件失败  " + ex.Message); }
+                }
+                else
+                {
+                    TruncateOrDeleteFile(rawPath);
+                    TruncateOrDeleteFile(keyPath);
+                }
+                System.Threading.Interlocked.Exchange(ref _rawBytesWritten, 0);
+            }
+            UpdateStats();
+        }
+
         public void OpenLogFile()
         {
-            string path = IsOpen ? CurrentLogFile : LogPath(_cbPort.Text,false);
+            string path = IsOpen ? CurrentLogFile : LogPath(_cbPort.Text, false);
             if (string.IsNullOrEmpty(path) || !File.Exists(path))
             {
                 AppendSystemMessage("当前还没有生成的日志文件");
